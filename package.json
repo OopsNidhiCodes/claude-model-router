@@ -147,7 +147,11 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["name", "pinnedFamily", "budgetMode"],
+            "required": [
+              "name",
+              "pinnedFamily",
+              "budgetMode"
+            ],
             "properties": {
               "name": {
                 "type": "string",
@@ -155,19 +159,46 @@
               },
               "pinnedFamily": {
                 "type": "string",
-                "enum": ["auto", "haiku", "sonnet", "opus", "fable"]
+                "enum": [
+                  "auto",
+                  "haiku",
+                  "sonnet",
+                  "opus",
+                  "fable"
+                ]
               },
               "budgetMode": {
                 "type": "string",
-                "enum": ["normal", "budget", "quality", "deep"]
+                "enum": [
+                  "normal",
+                  "budget",
+                  "quality",
+                  "deep"
+                ]
               }
             }
           },
           "default": [
-            { "name": "Chat", "pinnedFamily": "auto", "budgetMode": "normal" },
-            { "name": "Code review", "pinnedFamily": "opus", "budgetMode": "normal" },
-            { "name": "Creative writing", "pinnedFamily": "fable", "budgetMode": "normal" },
-            { "name": "Budget", "pinnedFamily": "auto", "budgetMode": "budget" }
+            {
+              "name": "Chat",
+              "pinnedFamily": "auto",
+              "budgetMode": "normal"
+            },
+            {
+              "name": "Code review",
+              "pinnedFamily": "opus",
+              "budgetMode": "normal"
+            },
+            {
+              "name": "Creative writing",
+              "pinnedFamily": "fable",
+              "budgetMode": "normal"
+            },
+            {
+              "name": "Budget",
+              "pinnedFamily": "auto",
+              "budgetMode": "budget"
+            }
           ],
           "description": "Named presets for pinnedFamily + budgetMode, switchable via \"Claude Router: Apply Profile\". Applying one writes both settings; a malformed entry here is skipped rather than breaking the rest."
         },
@@ -412,6 +443,7 @@
   "devDependencies": {
     "@types/node": "^26.6.5",
     "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^4.1.1",
     "typescript": "^7.0.2"
   }
 }

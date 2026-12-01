@@ -96,6 +96,26 @@ export interface FallbackResult {
 const FALLBACK_TIMEOUT_MS = 8000;
 
 /**
+ * Calls each builder in order, skipping (not propagating) any that throws
+ * while constructing its client. Some SDK clients (Bedrock's `AnthropicBedrockMantle`
+ * in particular) validate required config synchronously at construction —
+ * before any request is attempted — so an unconfigured fallback provider
+ * must never be allowed to block one that IS configured. Returns whichever
+ * candidates built successfully, in order, possibly none.
+ */
+export function buildAvailableCandidates(builders: readonly (() => FallbackCandidate)[]): FallbackCandidate[] {
+  const candidates: FallbackCandidate[] = [];
+  for (const build of builders) {
+    try {
+      candidates.push(build());
+    } catch {
+      // Not configured, or otherwise can't be used — try the next one.
+    }
+  }
+  return candidates;
+}
+
+/**
  * Streams the first candidate; on a retryable error with nothing streamed yet,
  * walks the rest of the list trying the same request on each in turn. A
  * fallback candidate that is slow to fail (e.g. Bedrock resolving AWS

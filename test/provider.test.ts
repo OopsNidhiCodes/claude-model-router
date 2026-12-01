@@ -4,6 +4,8 @@ import { describe, it } from "node:test";
 import { stripFences } from "../src/core/text";
 import {
   assistantTurn,
+  buildAvailableCandidates,
+  createProvider,
   DEFAULT_KEY_COOLDOWN_MS,
   FallbackCandidate,
   fallbackServedBy,
@@ -207,6 +209,44 @@ describe("retryAfterMs", () => {
     assert.equal(retryAfterMs(rateLimitErr({ "retry-after": "0" })), undefined);
     assert.equal(retryAfterMs(rateLimitErr({ "retry-after": "not-a-number" })), undefined);
   });
+});
+
+describe("buildAvailableCandidates", () => {
+  it("keeps every candidate when none throw while building", () => {
+    const a = candidate("anthropic", scripted("anthropic", async () => plainMessage("m")));
+    const b = candidate("bedrock", scripted("bedrock", async () => plainMessage("m")));
+    assert.deepEqual(buildAvailableCandidates([() => a, () => b]), [a, b]);
+  });
+
+  it("skips a candidate whose builder throws, keeping the rest in order", () => {
+    const ok = candidate("anthropic", scripted("anthropic", async () => plainMessage("m")));
+    const built = buildAvailableCandidates([
+      () => ok,
+      () => { throw new Error("not configured"); },
+    ]);
+    assert.deepEqual(built, [ok]);
+  });
+
+  it("returns an empty array, not a throw, when every builder fails", () => {
+    const built = buildAvailableCandidates([
+      () => { throw new Error("no key"); },
+      () => { throw new Error("no region"); },
+    ]);
+    assert.deepEqual(built, []);
+  });
+
+  it(
+    "reproduces the real bug: Bedrock's own client constructor throwing with " +
+      "no AWS region configured must not stop a configured Anthropic candidate from building",
+    () => {
+      const anthropic = candidate("anthropic", createProvider("anthropic", { anthropicApiKey: "sk-ant-test" }));
+      const built = buildAvailableCandidates([
+        () => anthropic,
+        () => ({ provider: "bedrock", model: "m", client: createProvider("bedrock", {}) }), // throws: no AWS region anywhere
+      ]);
+      assert.deepEqual(built, [anthropic]);
+    },
+  );
 });
 
 describe("withKeyRotation", () => {

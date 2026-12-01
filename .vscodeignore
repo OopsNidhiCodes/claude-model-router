@@ -1,0 +1,29 @@
+# Only the compiled output under out/src ships — not the TypeScript source,
+# not the compiled tests, not source maps (which point at src/ we're not shipping).
+src/**
+test/**
+out/**
+!out/src/**/*.js
+
+# This repo's other pieces: the offline ML training pipeline and the separate
+# Chrome extension are not part of this VS Code extension at runtime.
+ml/**
+web/**
+docs/**
+scripts/**
+data/**
+
+# Local-only tooling and secrets-adjacent config, never shipped.
+.litellm-venv/**
+.vscode/**
+.claude/**
+CLAUDE.md
+litellm.yaml
+
+# Standard excludes.
+.gitignore
+.vscodeignore
+.github/**
+tsconfig.json
+package-lock.json
+*.vsix

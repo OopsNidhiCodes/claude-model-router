@@ -5,6 +5,7 @@ import { learnedAdjustment, tallyOutcomes } from "../core/thresholdLearning";
 import { Family, ProviderName, RouteDecision, Tier } from "../core/types";
 import { createKeyPool, KeyPoolState, markRateLimited, pickKey, syncKeyPoolKeys } from "../providers/keyPool";
 import {
+  buildAvailableCandidates,
   createProvider,
   FallbackCandidate,
   fallbackServedBy,
@@ -170,15 +171,26 @@ export class RouterService implements vscode.Disposable {
    * for this model on, in `PROVIDER_FALLBACK_ORDER`. A custom/passthrough
    * model (no registry entry) has no known equivalent elsewhere, so it is the
    * only candidate.
+   *
+   * Building a candidate can throw before any request is even attempted (an
+   * SDK client constructor, Bedrock's especially, validates required config
+   * immediately) — `buildAvailableCandidates` is what keeps an unconfigured
+   * fallback from blocking a configured primary. Only if NOTHING could be
+   * built, primary included, is that an actual error.
    */
   private providerFallbackCandidates(decision: RouteDecision, primary: ProviderName, providerOptions: ProviderOptions): FallbackCandidate[] {
-    const candidates: FallbackCandidate[] = [this.buildCandidate(primary, decision.providerModelId, providerOptions)];
-    if (!decision.model) return candidates;
+    const builders: (() => FallbackCandidate)[] = [() => this.buildCandidate(primary, decision.providerModelId, providerOptions)];
+    if (decision.model) {
+      for (const provider of PROVIDER_FALLBACK_ORDER) {
+        if (provider === primary) continue;
+        const model = this.registry.providerId(decision.model, provider);
+        if (model) builders.push(() => this.buildCandidate(provider, model, providerOptions));
+      }
+    }
 
-    for (const provider of PROVIDER_FALLBACK_ORDER) {
-      if (provider === primary) continue;
-      const model = this.registry.providerId(decision.model, provider);
-      if (model) candidates.push(this.buildCandidate(provider, model, providerOptions));
+    const candidates = buildAvailableCandidates(builders);
+    if (candidates.length === 0) {
+      throw new RoutingError(`Could not set up ${primary} (and no fallback provider is configured either). Check provider credentials/settings.`);
     }
     return candidates;
   }
@@ -187,7 +199,8 @@ export class RouterService implements vscode.Disposable {
    * Anthropic alone needs a key: picked fresh from the pool each call (round
    * robin, skipping one still cooling down from a recent 429), and wrapped so
    * a 429 on it feeds straight back into the pool for next time. Bedrock and
-   * Vertex use their own ambient credentials, no key involved.
+   * Vertex use their own ambient credentials, no key involved. May throw —
+   * see `buildAvailableCandidates` at the call site.
    */
   private buildCandidate(provider: ProviderName, model: string, providerOptions: ProviderOptions): FallbackCandidate {
     if (provider !== "anthropic" || this.anthropicKeyPool.keys.length === 0) {
