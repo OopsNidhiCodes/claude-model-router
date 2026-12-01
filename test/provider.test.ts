@@ -4,12 +4,15 @@ import { describe, it } from "node:test";
 import { stripFences } from "../src/core/text";
 import {
   assistantTurn,
+  DEFAULT_KEY_COOLDOWN_MS,
   FallbackCandidate,
   fallbackServedBy,
   Message,
   NetworkProvider,
+  retryAfterMs,
   SdkProvider,
   streamWithFallback,
+  withKeyRotation,
 } from "../src/providers/provider";
 
 function sse(events: object[]): string {
@@ -181,6 +184,66 @@ describe("streamWithFallback", () => {
       (err: unknown) => err === fallbackErr,
     );
     assert.deepEqual(seen, ["partial from bedrock"]);
+  });
+});
+
+describe("retryAfterMs", () => {
+  const rateLimitErr = (headers: Record<string, string>) =>
+    new Anthropic.RateLimitError(429, undefined, "rate limited", new Headers(headers), undefined);
+
+  it("prefers retry-after-ms when present", () => {
+    assert.equal(retryAfterMs(rateLimitErr({ "retry-after-ms": "2500", "retry-after": "10" })), 2500);
+  });
+
+  it("falls back to retry-after in seconds", () => {
+    assert.equal(retryAfterMs(rateLimitErr({ "retry-after": "5" })), 5000);
+  });
+
+  it("returns undefined with neither header", () => {
+    assert.equal(retryAfterMs(rateLimitErr({})), undefined);
+  });
+
+  it("ignores a non-positive or garbage header instead of returning 0 or NaN", () => {
+    assert.equal(retryAfterMs(rateLimitErr({ "retry-after": "0" })), undefined);
+    assert.equal(retryAfterMs(rateLimitErr({ "retry-after": "not-a-number" })), undefined);
+  });
+});
+
+describe("withKeyRotation", () => {
+  it("reports the key and cooldown on a 429, then rethrows it unchanged", async () => {
+    const err = new Anthropic.RateLimitError(429, undefined, "rate limited", new Headers({ "retry-after": "3" }), undefined);
+    const inner = scripted("anthropic", async () => { throw err; });
+    const reports: [string, number][] = [];
+    const wrapped = withKeyRotation(inner, "key-a", (key, cooldownMs) => reports.push([key, cooldownMs]));
+    await assert.rejects(wrapped.stream({ ...baseReq, model: "m" }, () => undefined), (e: unknown) => e === err);
+    assert.deepEqual(reports, [["key-a", 3000]]);
+  });
+
+  it("uses the default cooldown when the error carries no Retry-After", async () => {
+    const err = new Anthropic.RateLimitError(429, undefined, "rate limited", new Headers(), undefined);
+    const inner = scripted("anthropic", async () => { throw err; });
+    const reports: [string, number][] = [];
+    const wrapped = withKeyRotation(inner, "key-a", (key, cooldownMs) => reports.push([key, cooldownMs]));
+    await assert.rejects(wrapped.stream({ ...baseReq, model: "m" }, () => undefined));
+    assert.deepEqual(reports, [["key-a", DEFAULT_KEY_COOLDOWN_MS]]);
+  });
+
+  it("does not report a non-429 error, but still rethrows it", async () => {
+    const err = new Anthropic.AuthenticationError(401, undefined, "bad key", new Headers(), undefined);
+    const inner = scripted("anthropic", async () => { throw err; });
+    const reports: unknown[] = [];
+    const wrapped = withKeyRotation(inner, "key-a", (...args) => reports.push(args));
+    await assert.rejects(wrapped.stream({ ...baseReq, model: "m" }, () => undefined), (e: unknown) => e === err);
+    assert.deepEqual(reports, []);
+  });
+
+  it("passes a successful call straight through", async () => {
+    const inner = scripted("anthropic", async (onText) => { onText("hi"); return plainMessage("m", "hi"); });
+    const wrapped = withKeyRotation(inner, "key-a", () => assert.fail("should not report on success"));
+    const seen: string[] = [];
+    const message = await wrapped.stream({ ...baseReq, model: "m" }, (d) => seen.push(d));
+    assert.deepEqual(seen, ["hi"]);
+    assert.equal(message.content[0].type === "text" && message.content[0].text, "hi");
   });
 });
 

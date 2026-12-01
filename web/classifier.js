@@ -29,6 +29,7 @@ define("budget", (exports) => {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.TIER_THRESHOLD = exports.BUDGET_MODE_LABEL = void 0;
 exports.thresholdsFor = thresholdsFor;
+exports.applyAdjustment = applyAdjustment;
 exports.budgetFloor = budgetFloor;
 const types_1 = require("./types");
 exports.BUDGET_MODE_LABEL = {
@@ -77,10 +78,17 @@ function clamp01(n) {
 }
 /** The threshold table `classify`/`decide` should use for this budget mode. */
 function thresholdsFor(mode) {
-    const shift = THRESHOLD_SHIFT[mode];
+    return applyAdjustment(exports.TIER_THRESHOLD, THRESHOLD_SHIFT[mode]);
+}
+/**
+ * Adds a per-tier adjustment on top of a threshold table, clamped to [0, 1].
+ * Shared by budget mode's fixed shift and thresholdLearning.ts's learned one
+ * — both are "nudge the measured baseline," never a replacement for it.
+ */
+function applyAdjustment(thresholds, adjustment) {
     const out = {};
     for (const tier of types_1.TIERS)
-        out[tier] = clamp01(exports.TIER_THRESHOLD[tier] + (shift[tier] ?? 0));
+        out[tier] = clamp01(thresholds[tier] + (adjustment[tier] ?? 0));
     return out;
 }
 /**

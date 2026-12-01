@@ -1,4 +1,4 @@
-import { budgetFloor, thresholdsFor } from "./budget";
+import { applyAdjustment, budgetFloor, thresholdsFor } from "./budget";
 import { classify } from "./classifier";
 import { isAbove } from "./escalation";
 import { ClassifierModel } from "./features";
@@ -11,6 +11,7 @@ import {
   ModelEntry,
   RouteDecision,
   RouterSettings,
+  Tier,
   TIER_TO_FAMILY,
 } from "./types";
 import { generationOf } from "./version";
@@ -34,6 +35,12 @@ export interface RouteRequest {
   minFamily?: Family;
   /** Trained classifier; when absent the keyword rules decide. */
   model?: ClassifierModel;
+  /**
+   * Per-tier threshold nudge learned from real escalation outcomes (see
+   * thresholdLearning.ts), applied on top of the budget mode's thresholds.
+   * Undefined when auto-tuning is off or there isn't enough logged history yet.
+   */
+  learnedAdjustment?: Record<Tier, number>;
 }
 
 interface Resolved {
@@ -47,7 +54,8 @@ interface Resolved {
  *   1. prompt prefix   (bypasses every other rule)
  *   2. settings pin    (pinned family and per-family version choice)
  *   3. workspace rules (strict-modern upgrades legacy generations, family preserved)
- *   4. local classifier (its thresholds shift with the budget mode)
+ *   4. local classifier (its thresholds shift with the budget mode, then
+ *      with any learned adjustment from real escalation history)
  * An escalation floor (minFamily), then a budget-mode floor ("deep" only),
  * each only ever raise the result of steps 2-4; a /prefix bypasses both.
  */
@@ -66,7 +74,10 @@ export function route(registry: ModelRegistry, req: RouteRequest): RouteDecision
   }
 
   const classifierInput: ClassifierInput = { prompt: req.prompt, contextBytes: req.contextBytes, inlineEdit: req.inlineEdit };
-  const classification = classify(classifierInput, req.model, thresholdsFor(settings.budgetMode));
+  const thresholds = req.learnedAdjustment
+    ? applyAdjustment(thresholdsFor(settings.budgetMode), req.learnedAdjustment)
+    : thresholdsFor(settings.budgetMode);
+  const classification = classify(classifierInput, req.model, thresholds);
   // The classifier judges difficulty; this is the only place that becomes a model.
   const classifiedFamily = TIER_TO_FAMILY[classification.tier];
 

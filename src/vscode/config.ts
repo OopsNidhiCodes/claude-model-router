@@ -2,12 +2,16 @@ import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { ClassifierModel } from "../core/features";
+import { DEFAULT_PROFILES, parseProfiles, Profile } from "../core/profiles";
 import { ModelRegistry, validateRegistry } from "../core/registry";
 import { BudgetMode, FAMILIES, Family, FamilyPreference, ProviderName, ReleaseChannel, RouterSettings } from "../core/types";
 import { ProviderOptions } from "../providers/provider";
 
 export const SECTION = "claudeRouter";
+/** Legacy single-key secret, from before key rotation. Still read as a fallback; never written to anymore. */
 export const API_KEY_SECRET = "claudeRouter.anthropicApiKey";
+/** The key pool, as a JSON array. Kept in SecretStorage, same as the single key always was — never a plain setting. */
+export const API_KEYS_SECRET = "claudeRouter.anthropicApiKeys";
 
 export function readSettings(): RouterSettings {
   const cfg = vscode.workspace.getConfiguration(SECTION);
@@ -28,15 +32,43 @@ export function readSettings(): RouterSettings {
   };
 }
 
-export async function readProviderOptions(secrets: vscode.SecretStorage): Promise<ProviderOptions> {
+/**
+ * `anthropicApiKey` is left unset here — the anthropic candidate gets its key
+ * from the pool (see routerService.ts), picked per request, not fixed per
+ * options object. Bedrock and Vertex don't take an API key at all.
+ */
+export async function readProviderOptions(): Promise<ProviderOptions> {
   const cfg = vscode.workspace.getConfiguration(SECTION);
   return {
-    anthropicApiKey: await secrets.get(API_KEY_SECRET),
     anthropicBaseUrl: cfg.get<string>("anthropic.baseUrl")?.trim() || undefined,
     bedrockRegion: cfg.get<string>("bedrock.region"),
     vertexProjectId: cfg.get<string>("vertex.projectId"),
     vertexRegion: cfg.get<string>("vertex.region"),
   };
+}
+
+/**
+ * The key pool, newest storage first: the JSON array under `API_KEYS_SECRET`,
+ * falling back to the legacy single key if that array has never been written
+ * (an existing single-key user's setup keeps working, read-only, until they
+ * use Set/Add API Key again, which writes the new array).
+ */
+export async function readApiKeyPool(secrets: vscode.SecretStorage): Promise<string[]> {
+  const raw = await secrets.get(API_KEYS_SECRET);
+  if (raw) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((k) => typeof k === "string")) return parsed;
+    } catch {
+      // Fall through to the legacy key below.
+    }
+  }
+  const legacy = await secrets.get(API_KEY_SECRET);
+  return legacy ? [legacy] : [];
+}
+
+export async function writeApiKeyPool(secrets: vscode.SecretStorage, keys: readonly string[]): Promise<void> {
+  await secrets.store(API_KEYS_SECRET, JSON.stringify(keys));
 }
 
 export function maxTokens(): number {
@@ -68,6 +100,17 @@ export function maxAutoEscalations(): number {
 /** Consecutive same-family replies in one chat before the floor auto-raises. 0 disables it. */
 export function dispatchCapMaxConsecutiveTurns(): number {
   return vscode.workspace.getConfiguration(SECTION).get<number>("dispatchCap.maxConsecutiveTurns", 3);
+}
+
+/** Whether per-tier thresholds should be nudged from the decision log's real escalation history. */
+export function autoTuneThresholds(): boolean {
+  return vscode.workspace.getConfiguration(SECTION).get<boolean>("decisionLog.autoTuneThresholds", false);
+}
+
+/** Named presets for pinnedFamily + budgetMode. A malformed entry is dropped, not fatal to the rest. */
+export function readProfiles(): { profiles: Profile[]; errors: string[] } {
+  const raw = vscode.workspace.getConfiguration(SECTION).get<unknown[]>("profiles", DEFAULT_PROFILES);
+  return parseProfiles(raw);
 }
 
 /** The bundled trained classifier, or undefined if it is missing or unreadable (the keyword rules then decide). */

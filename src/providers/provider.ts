@@ -17,6 +17,7 @@ export interface ChatRequest {
 }
 
 export interface ProviderOptions {
+  /** The one resolved key for this specific client; routerService.ts picks it from the key pool per request. */
   anthropicApiKey?: string;
   /** Overrides the Claude API host, e.g. a local proxy. */
   anthropicBaseUrl?: string;
@@ -42,6 +43,40 @@ export interface NetworkProvider {
 export function isRetryableError(err: unknown): boolean {
   return err instanceof Anthropic.RateLimitError || err instanceof Anthropic.InternalServerError;
 }
+
+/** Milliseconds until a rate limit clears, from the response headers, or undefined if neither is present. */
+export function retryAfterMs(err: unknown): number | undefined {
+  const headers = (err as { headers?: Headers })?.headers;
+  const ms = Number(headers?.get?.("retry-after-ms"));
+  if (Number.isFinite(ms) && ms > 0) return ms;
+  const seconds = Number(headers?.get?.("retry-after"));
+  if (Number.isFinite(seconds) && seconds > 0) return seconds * 1000;
+  return undefined;
+}
+
+/**
+ * Wraps a provider so a 429 marks `key` as rate-limited in `onRateLimited`
+ * before the error is rethrown unchanged — `streamWithFallback`'s own
+ * retry/fallback logic sees exactly the same error either way. Keeps key
+ * rotation's bookkeeping out of `streamWithFallback` entirely: this provider
+ * is just one more `NetworkProvider` to it.
+ */
+export function withKeyRotation(client: NetworkProvider, key: string, onRateLimited: (key: string, retryAfterMs: number) => void): NetworkProvider {
+  return {
+    name: client.name,
+    async stream(req, onText) {
+      try {
+        return await client.stream(req, onText);
+      } catch (err) {
+        if (err instanceof Anthropic.RateLimitError) onRateLimited(key, retryAfterMs(err) ?? DEFAULT_KEY_COOLDOWN_MS);
+        throw err;
+      }
+    },
+  };
+}
+
+/** Default cooldown for a key that hit a 429 with no Retry-After header to go on. */
+export const DEFAULT_KEY_COOLDOWN_MS = 60_000;
 
 export interface FallbackCandidate {
   provider: ProviderName;

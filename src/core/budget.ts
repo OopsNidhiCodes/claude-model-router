@@ -50,9 +50,17 @@ function clamp01(n: number): number {
 
 /** The threshold table `classify`/`decide` should use for this budget mode. */
 export function thresholdsFor(mode: BudgetMode): Record<Tier, number> {
-  const shift = THRESHOLD_SHIFT[mode];
+  return applyAdjustment(TIER_THRESHOLD, THRESHOLD_SHIFT[mode]);
+}
+
+/**
+ * Adds a per-tier adjustment on top of a threshold table, clamped to [0, 1].
+ * Shared by budget mode's fixed shift and thresholdLearning.ts's learned one
+ * — both are "nudge the measured baseline," never a replacement for it.
+ */
+export function applyAdjustment(thresholds: Record<Tier, number>, adjustment: Partial<Record<Tier, number>>): Record<Tier, number> {
   const out = {} as Record<Tier, number>;
-  for (const tier of TIERS) out[tier] = clamp01(TIER_THRESHOLD[tier] + (shift[tier] ?? 0));
+  for (const tier of TIERS) out[tier] = clamp01(thresholds[tier] + (adjustment[tier] ?? 0));
   return out;
 }
 

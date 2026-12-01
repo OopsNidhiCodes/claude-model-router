@@ -1,7 +1,9 @@
 import * as vscode from "vscode";
 import { ModelRegistry } from "../core/registry";
 import { route, RoutingError } from "../core/router";
-import { Family, ProviderName, RouteDecision } from "../core/types";
+import { learnedAdjustment, tallyOutcomes } from "../core/thresholdLearning";
+import { Family, ProviderName, RouteDecision, Tier } from "../core/types";
+import { createKeyPool, KeyPoolState, markRateLimited, pickKey, syncKeyPoolKeys } from "../providers/keyPool";
 import {
   createProvider,
   FallbackCandidate,
@@ -10,9 +12,10 @@ import {
   MessageParam,
   ProviderOptions,
   streamWithFallback,
+  withKeyRotation,
 } from "../providers/provider";
 import { ClassifierModel } from "../core/features";
-import { loadClassifierModel, loadRegistry, maxTokens, readProviderOptions, readSettings } from "./config";
+import { autoTuneThresholds, loadClassifierModel, loadRegistry, maxTokens, readApiKeyPool, readProviderOptions, readSettings } from "./config";
 import { DecisionLog } from "./decisionLog";
 import { RouterStatusBar } from "./statusBar";
 import { WorkspaceScanner } from "./workspaceScanner";
@@ -39,6 +42,9 @@ export interface SendOptions {
  */
 const PROVIDER_FALLBACK_ORDER: ProviderName[] = ["anthropic", "bedrock", "vertex"];
 
+/** How often the learned threshold adjustment is recomputed from the decision log while idle. */
+const LEARNED_ADJUSTMENT_REFRESH_MS = 5 * 60 * 1000;
+
 /** Ties the routing chain, the UI feedback layer and the network provider together. */
 export class RouterService implements vscode.Disposable {
   private registry: ModelRegistry;
@@ -46,6 +52,16 @@ export class RouterService implements vscode.Disposable {
   readonly scanner: WorkspaceScanner;
   readonly statusBar = new RouterStatusBar();
   readonly log: DecisionLog;
+  /**
+   * Updated in the background from the decision log (see `refreshLearnedAdjustment`),
+   * never computed inline in `decide`, so routing stays synchronous. Undefined
+   * when auto-tuning is off, so `route` falls back to the budget mode's plain
+   * thresholds with no adjustment.
+   */
+  private learnedThresholdAdjustment: Record<Tier, number> | undefined;
+  private readonly learnedAdjustmentTimer: NodeJS.Timeout;
+  /** Rotation position and cooldowns for the Anthropic key pool; see providers/keyPool.ts. */
+  private anthropicKeyPool: KeyPoolState = createKeyPool();
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.log = new DecisionLog(context);
@@ -54,11 +70,38 @@ export class RouterService implements vscode.Disposable {
     this.scanner = new WorkspaceScanner(() => this.registry.data.strictModern);
     void this.scanner.scan();
     this.statusBar.showSettings(readSettings());
+    void this.refreshLearnedAdjustment();
+    this.learnedAdjustmentTimer = setInterval(() => void this.refreshLearnedAdjustment(), LEARNED_ADJUSTMENT_REFRESH_MS);
   }
 
   reloadRegistry() {
     this.registry = loadRegistry(this.context.extensionPath);
     void this.scanner.scan();
+  }
+
+  /** Re-reads the key pool from SecretStorage, keeping rotation position and cooldowns for keys still present. */
+  async refreshApiKeyPool(): Promise<void> {
+    const keys = await readApiKeyPool(this.context.secrets);
+    this.anthropicKeyPool = syncKeyPoolKeys(this.anthropicKeyPool, keys);
+  }
+
+  /**
+   * Recomputes the learned adjustment from the decision log. Cheap to call
+   * often (`readEntries` is capped), but still only runs on a timer plus
+   * startup and settings changes rather than per routed turn, so `decide`
+   * never waits on a file read.
+   */
+  async refreshLearnedAdjustment(): Promise<void> {
+    if (!autoTuneThresholds()) {
+      this.learnedThresholdAdjustment = undefined;
+      return;
+    }
+    try {
+      const entries = await this.log.readEntries();
+      this.learnedThresholdAdjustment = learnedAdjustment(tallyOutcomes(entries));
+    } catch {
+      // A read/parse failure here should never block routing; keep whatever was last computed.
+    }
   }
 
   get models() {
@@ -72,7 +115,13 @@ export class RouterService implements vscode.Disposable {
   decide(input: RoutedPrompt): RouteDecision | undefined {
     const settings = readSettings();
     try {
-      const decision = route(this.registry, { ...input, settings, strictModern: this.scanner.current.strictModern, model: this.model });
+      const decision = route(this.registry, {
+        ...input,
+        settings,
+        strictModern: this.scanner.current.strictModern,
+        model: this.model,
+        learnedAdjustment: this.learnedThresholdAdjustment,
+      });
       for (const warning of decision.warnings) void vscode.window.showWarningMessage(warning);
       this.statusBar.flash(decision);
       return decision;
@@ -92,7 +141,8 @@ export class RouterService implements vscode.Disposable {
    */
   async send(decision: RouteDecision, opts: SendOptions): Promise<Message> {
     const settings = readSettings();
-    const providerOptions = await readProviderOptions(this.context.secrets);
+    const providerOptions = await readProviderOptions();
+    await this.refreshApiKeyPool();
     const candidates = this.providerFallbackCandidates(decision, settings.provider, providerOptions);
 
     const { message, servedByProvider } = await streamWithFallback(
@@ -122,20 +172,39 @@ export class RouterService implements vscode.Disposable {
    * only candidate.
    */
   private providerFallbackCandidates(decision: RouteDecision, primary: ProviderName, providerOptions: ProviderOptions): FallbackCandidate[] {
-    const candidates: FallbackCandidate[] = [
-      { provider: primary, client: createProvider(primary, providerOptions), model: decision.providerModelId },
-    ];
+    const candidates: FallbackCandidate[] = [this.buildCandidate(primary, decision.providerModelId, providerOptions)];
     if (!decision.model) return candidates;
 
     for (const provider of PROVIDER_FALLBACK_ORDER) {
       if (provider === primary) continue;
       const model = this.registry.providerId(decision.model, provider);
-      if (model) candidates.push({ provider, client: createProvider(provider, providerOptions), model });
+      if (model) candidates.push(this.buildCandidate(provider, model, providerOptions));
     }
     return candidates;
   }
 
+  /**
+   * Anthropic alone needs a key: picked fresh from the pool each call (round
+   * robin, skipping one still cooling down from a recent 429), and wrapped so
+   * a 429 on it feeds straight back into the pool for next time. Bedrock and
+   * Vertex use their own ambient credentials, no key involved.
+   */
+  private buildCandidate(provider: ProviderName, model: string, providerOptions: ProviderOptions): FallbackCandidate {
+    if (provider !== "anthropic" || this.anthropicKeyPool.keys.length === 0) {
+      return { provider, model, client: createProvider(provider, providerOptions) };
+    }
+    const { key, state } = pickKey(this.anthropicKeyPool);
+    this.anthropicKeyPool = state;
+    const client = createProvider("anthropic", { ...providerOptions, anthropicApiKey: key });
+    return { provider, model, client: withKeyRotation(client, key, (k, cooldownMs) => this.markKeyRateLimited(k, cooldownMs)) };
+  }
+
+  private markKeyRateLimited(key: string, cooldownMs: number): void {
+    this.anthropicKeyPool = markRateLimited(this.anthropicKeyPool, key, cooldownMs);
+  }
+
   dispose() {
+    clearInterval(this.learnedAdjustmentTimer);
     this.scanner.dispose();
     this.statusBar.dispose();
   }

@@ -35,6 +35,11 @@
         "category": "Claude Router"
       },
       {
+        "command": "claudeRouter.applyProfile",
+        "title": "Apply Profile",
+        "category": "Claude Router"
+      },
+      {
         "command": "claudeRouter.setBudgetMode",
         "title": "Set Budget Mode",
         "category": "Claude Router"
@@ -42,6 +47,11 @@
       {
         "command": "claudeRouter.setApiKey",
         "title": "Set Anthropic API Key",
+        "category": "Claude Router"
+      },
+      {
+        "command": "claudeRouter.addApiKey",
+        "title": "Add Anthropic API Key (for rotation)",
         "category": "Claude Router"
       },
       {
@@ -132,6 +142,34 @@
           ],
           "default": "normal",
           "description": "Quick cost/quality preset, set via \"Claude Router: Set Budget Mode\" or the status bar. A pin or /prefix still chooses the family; \"deep\" still applies as a floor on top of either, the same way an escalation floor does."
+        },
+        "claudeRouter.profiles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "pinnedFamily", "budgetMode"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "Shown in the \"Claude Router: Apply Profile\" picker."
+              },
+              "pinnedFamily": {
+                "type": "string",
+                "enum": ["auto", "haiku", "sonnet", "opus", "fable"]
+              },
+              "budgetMode": {
+                "type": "string",
+                "enum": ["normal", "budget", "quality", "deep"]
+              }
+            }
+          },
+          "default": [
+            { "name": "Chat", "pinnedFamily": "auto", "budgetMode": "normal" },
+            { "name": "Code review", "pinnedFamily": "opus", "budgetMode": "normal" },
+            { "name": "Creative writing", "pinnedFamily": "fable", "budgetMode": "normal" },
+            { "name": "Budget", "pinnedFamily": "auto", "budgetMode": "budget" }
+          ],
+          "description": "Named presets for pinnedFamily + budgetMode, switchable via \"Claude Router: Apply Profile\". Applying one writes both settings; a malformed entry here is skipped rather than breaking the rest."
         },
         "claudeRouter.releaseChannel": {
           "type": "string",
@@ -330,6 +368,11 @@
           "type": "boolean",
           "default": true,
           "description": "Include the prompt text in each decision log entry. Turn off to keep only sizes and scores. Attached file content is never logged, only its size."
+        },
+        "claudeRouter.decisionLog.autoTuneThresholds": {
+          "type": "boolean",
+          "default": false,
+          "description": "Nudge each tier's confidence threshold from its own real escalation rate in the decision log (requires decisionLog.enabled). A tier escalating a lot asks for more model confidence before being trusted; one that rarely escalates asks for less. Needs real history first — a tier with too few logged decisions is left at its default threshold."
         },
         "claudeRouter.escalation.maxAuto": {
           "type": "number",

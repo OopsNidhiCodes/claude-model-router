@@ -55,7 +55,8 @@ Open the Command Palette and type "Claude Router":
 - **Edit Selection** rewrites the selected code in place. Also in the editor context menu.
 - **Pin Model Family** pins every request to one family. Also by clicking the status bar item.
 - **Set Budget Mode** picks a cost/quality preset. Also by clicking the status bar item.
-- **Set / Clear Anthropic API Key** stores the key in VS Code SecretStorage.
+- **Apply Profile** picks a named preset for pinnedFamily + budgetMode together, from `claudeRouter.profiles`.
+- **Set / Add / Clear Anthropic API Key** manages the key pool in VS Code SecretStorage. **Set** replaces the whole pool with one key; **Add** appends another for rotation.
 - **Rescan Workspace Constraints** re-reads the workspace declaration files.
 - **Open Decision Log Viewer** shows recent routing decisions in a table — timestamp, prompt, tier, decided vs. served family, escalations. **Open Decision Log** opens the raw JSON Lines file instead, for scripting or export. **Clear Decision Log** empties it (also reachable from the viewer).
 
@@ -137,6 +138,23 @@ A custom model ID (`channel: custom`) has no known equivalent on another
 provider, so it is never retried elsewhere. The status bar flashes
 `provider → provider` when a fallback answers.
 
+## API key rotation
+
+**Claude Router: Add Anthropic API Key** adds a key to a pool instead of
+replacing the current one (**Set Anthropic API Key** still does that, for the
+single-key case most people are in). Every request to the Claude API picks
+the next key round robin, skipping one that just answered with a 429 until
+its `Retry-After` (or one minute, with no such header) passes. A pool of one
+key behaves exactly like having no pool.
+
+This is about spreading requests across keys so the *next* request on a
+different key avoids a limit the first one just hit — it does not retry a
+single request on a second key; that is what provider fallback (above)
+already covers for the request currently in flight. Useful for a team
+sharing one extension config across several keys; unnecessary for one person
+with one key. Keys live in SecretStorage, the same as the single key always
+did — never in a plain setting.
+
 ## Escalation
 
 A task can look easy and turn out hard. Two escape hatches re-run a turn one
@@ -180,6 +198,20 @@ works differently: it's a floor applied the same way an escalation floor is,
 so it stacks with one (the higher of the two wins), raises a pin too, and a
 `/prefix` still bypasses it.
 
+## Profiles
+
+A profile is a named preset for `pinnedFamily` + `budgetMode` together, so
+switching both for a change of task is one pick instead of two.
+`claudeRouter.profiles` ships with four (Chat, Code review, Creative writing,
+Budget); add your own in settings.json — each entry needs `name`,
+`pinnedFamily` (`auto`/`haiku`/`sonnet`/`opus`/`fable`) and `budgetMode`
+(`normal`/`budget`/`quality`/`deep`). **Claude Router: Apply Profile** writes
+both settings at once; a malformed entry is skipped (with a warning) rather
+than breaking the rest of the list. There's no ongoing link to the profile
+you picked — applying one is a shortcut for setting `pinnedFamily` and
+`budgetMode` yourself, so changing either afterward just changes it, the same
+as if you'd set it directly.
+
 ## Decision log
 
 Off by default. Set `claudeRouter.decisionLog.enabled` to record every routed
@@ -199,6 +231,18 @@ The log is how you check the classifier against real use and, over time, the
 labelled data a trained classifier would need: every escalation says the first
 tier was too low, every non-escalated reply says it was probably fine.
 
+### Auto-tuning thresholds from real use
+
+Off by default (and only does anything with `decisionLog.enabled` on). Set
+`claudeRouter.decisionLog.autoTuneThresholds` to nudge each tier's confidence
+threshold from its own real escalation rate: a tier escalating a lot asks for
+more model confidence before being trusted; one that almost never escalates
+asks for less. A tier needs real history first — fewer than 20 logged
+decisions for it and the nudge is exactly 0, so a quiet tier stays at the
+measured "normal" baseline rather than reacting to a handful of early
+outcomes. Recomputed every few minutes in the background and whenever the
+decision log settings change, never inline with routing a request.
+
 ## Settings
 
 All settings live under `claudeRouter.*`. The most useful ones:
@@ -217,3 +261,4 @@ All settings live under `claudeRouter.*`. The most useful ones:
 | `escalation.maxAuto` | Model-initiated escalations allowed per request. |
 | `dispatchCap.maxConsecutiveTurns` | Same-family replies in a row before the floor auto-raises. |
 | `decisionLog.enabled` / `decisionLog.includePrompt` | Local routing log and whether it keeps prompt text. |
+| `decisionLog.autoTuneThresholds` | Nudge per-tier thresholds from the log's own escalation history. |
