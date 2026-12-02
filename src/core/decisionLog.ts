@@ -1,6 +1,7 @@
 import { Family, RouteDecision, Tier } from "./types";
 
-export type Surface = "chat" | "inlineEdit";
+/** Where a routed turn came from. "agent" logs only the routing decision of an agent turn, never its tool calls or output. */
+export type Surface = "chat" | "inlineEdit" | "agent";
 export type EscalatedBy = "model" | "user";
 
 export interface Escalation {

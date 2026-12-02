@@ -4,7 +4,9 @@ import { route, RoutingError } from "../core/router";
 import { learnedAdjustment, tallyOutcomes } from "../core/thresholdLearning";
 import { Family, ProviderName, RouteDecision, Tier } from "../core/types";
 import { createKeyPool, KeyPoolState, markRateLimited, pickKey, syncKeyPoolKeys } from "../providers/keyPool";
+import type Anthropic from "@anthropic-ai/sdk";
 import {
+  buildAnthropicClient,
   buildAvailableCandidates,
   createProvider,
   FallbackCandidate,
@@ -212,7 +214,25 @@ export class RouterService implements vscode.Disposable {
     return { provider, model, client: withKeyRotation(client, key, (k, cooldownMs) => this.markKeyRateLimited(k, cooldownMs)) };
   }
 
-  private markKeyRateLimited(key: string, cooldownMs: number): void {
+  /**
+   * A first-party client for agent mode, with a key picked from the pool the
+   * same way `buildCandidate` does. Agent mode has no cross-provider fallback
+   * (the tool runner exists only on the first-party client), so the caller
+   * reports a 429 back through `markKeyRateLimited` itself.
+   */
+  async agentClient(): Promise<{ client: Anthropic; key: string | undefined }> {
+    const providerOptions = await readProviderOptions();
+    await this.refreshApiKeyPool();
+    let key: string | undefined;
+    if (this.anthropicKeyPool.keys.length > 0) {
+      const picked = pickKey(this.anthropicKeyPool);
+      this.anthropicKeyPool = picked.state;
+      key = picked.key;
+    }
+    return { client: buildAnthropicClient({ ...providerOptions, anthropicApiKey: key }), key };
+  }
+
+  markKeyRateLimited(key: string, cooldownMs: number): void {
     this.anthropicKeyPool = markRateLimited(this.anthropicKeyPool, key, cooldownMs);
   }
 

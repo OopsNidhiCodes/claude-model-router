@@ -190,18 +190,22 @@ export class SdkProvider implements NetworkProvider {
   }
 }
 
+/**
+ * The first-party client, shared by the routed chat (via `createProvider`) and
+ * agent mode, which needs the client itself for `beta.messages.toolRunner`.
+ * Without a stored key the SDK falls back to ANTHROPIC_API_KEY / `ant auth login` credentials.
+ */
+export function buildAnthropicClient(opts: Pick<ProviderOptions, "anthropicApiKey" | "anthropicBaseUrl">): Anthropic {
+  return new Anthropic({
+    ...(opts.anthropicApiKey ? { apiKey: opts.anthropicApiKey } : {}),
+    ...(opts.anthropicBaseUrl ? { baseURL: opts.anthropicBaseUrl } : {}),
+  });
+}
+
 export function createProvider(name: ProviderName, opts: ProviderOptions): NetworkProvider {
   switch (name) {
     case "anthropic":
-      // Without a stored key the SDK falls back to ANTHROPIC_API_KEY / `ant auth login` credentials.
-      return new SdkProvider(
-        name,
-        new Anthropic({
-          ...(opts.anthropicApiKey ? { apiKey: opts.anthropicApiKey } : {}),
-          ...(opts.anthropicBaseUrl ? { baseURL: opts.anthropicBaseUrl } : {}),
-        }),
-        true,
-      );
+      return new SdkProvider(name, buildAnthropicClient(opts), true);
     case "bedrock":
       return new SdkProvider(name, new AnthropicBedrockMantle({ awsRegion: opts.bedrockRegion || undefined }), false);
     case "vertex":

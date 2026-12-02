@@ -1,6 +1,9 @@
 import * as vscode from "vscode";
+import { memoryRootPath } from "./agent/agentMemory";
+import { agentUnsupportedReason } from "./agent/agentTools";
 import { BUDGET_MODE_LABEL } from "./core/budget";
 import { BUDGET_MODES, FAMILIES } from "./core/types";
+import { AgentPanel } from "./vscode/agentPanel";
 import { ChatPanel } from "./vscode/chatPanel";
 import { API_KEY_SECRET, API_KEYS_SECRET, readApiKeyPool, readProfiles, readSettings, SECTION, writeApiKeyPool } from "./vscode/config";
 import { DecisionLogPanel } from "./vscode/decisionLogPanel";
@@ -13,8 +16,56 @@ export function activate(context: vscode.ExtensionContext) {
 
   const command = (id: string, fn: () => unknown) => context.subscriptions.push(vscode.commands.registerCommand(id, fn));
 
-  command("claudeRouter.openChat", () => ChatPanel.show(service));
+  command("claudeRouter.openChat", () => ChatPanel.show(service, context.extensionUri));
   command("claudeRouter.editSelection", () => editSelection(service));
+
+  command("claudeRouter.openAgentChat", () => {
+    const folder = vscode.workspace.workspaceFolders?.find((f) => f.uri.scheme === "file");
+    if (!folder) {
+      void vscode.window.showErrorMessage("Claude Router: agent chat works on a folder on disk. Open a folder first.");
+      return;
+    }
+    const provider = readSettings().provider;
+    if (provider !== "anthropic") {
+      void vscode.window.showInformationMessage(
+        `Claude Router: agent chat needs the Claude API (claudeRouter.provider = "anthropic"); it isn't available through ${provider} yet. The regular chat still works.`,
+      );
+      return;
+    }
+    const unsupported = agentUnsupportedReason();
+    if (unsupported) {
+      void vscode.window.showErrorMessage(`Claude Router: ${unsupported}`);
+      return;
+    }
+    if ((vscode.workspace.workspaceFolders?.length ?? 0) > 1) {
+      void vscode.window.showInformationMessage(`Claude Router: agent tools are limited to the first workspace folder, ${folder.name}.`);
+    }
+    AgentPanel.show(service, folder.uri.fsPath, context.storageUri?.fsPath, context.extensionUri);
+  });
+
+  command("claudeRouter.openAgentMemory", async () => {
+    const storage = context.storageUri?.fsPath;
+    if (!storage) {
+      void vscode.window.showInformationMessage("Claude Router: agent memory is per workspace. Open a folder first.");
+      return;
+    }
+    const root = vscode.Uri.file(memoryRootPath(storage));
+    await vscode.workspace.fs.createDirectory(root);
+    await vscode.commands.executeCommand("revealFileInOS", root);
+  });
+
+  command("claudeRouter.clearAgentMemory", async () => {
+    const storage = context.storageUri?.fsPath;
+    if (!storage) return;
+    const answer = await vscode.window.showWarningMessage(
+      "Delete everything the agent has saved to memory for this workspace? This can't be undone.",
+      { modal: true },
+      "Delete",
+    );
+    if (answer !== "Delete") return;
+    await vscode.workspace.fs.delete(vscode.Uri.file(memoryRootPath(storage)), { recursive: true, useTrash: false }).then(undefined, () => undefined);
+    void vscode.window.showInformationMessage("Claude Router: agent memory cleared for this workspace.");
+  });
 
   command("claudeRouter.pickFamily", async () => {
     const current = readSettings().pinnedFamily;

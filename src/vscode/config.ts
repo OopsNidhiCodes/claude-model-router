@@ -5,6 +5,7 @@ import { ClassifierModel } from "../core/features";
 import { DEFAULT_PROFILES, parseProfiles, Profile } from "../core/profiles";
 import { ModelRegistry, validateRegistry } from "../core/registry";
 import { BudgetMode, FAMILIES, Family, FamilyPreference, ProviderName, ReleaseChannel, RouterSettings } from "../core/types";
+import type { ServerToolSettings } from "../agent/serverTools";
 import { ProviderOptions } from "../providers/provider";
 
 export const SECTION = "claudeRouter";
@@ -100,6 +101,35 @@ export function maxAutoEscalations(): number {
 /** Consecutive same-family replies in one chat before the floor auto-raises. 0 disables it. */
 export function dispatchCapMaxConsecutiveTurns(): number {
   return vscode.workspace.getConfiguration(SECTION).get<number>("dispatchCap.maxConsecutiveTurns", 3);
+}
+
+/** API requests one agent turn may make (each tool round trip is one) before it stops. */
+export function agentMaxIterations(): number {
+  return vscode.workspace.getConfiguration(SECTION).get<number>("agent.maxIterations", 30);
+}
+
+/** Which server-side tools agent chat offers the model. All off unless the user turns them on. */
+export function agentServerTools(): ServerToolSettings {
+  const cfg = vscode.workspace.getConfiguration(SECTION);
+  return {
+    webSearch: cfg.get<boolean>("agent.enableWebSearch", false),
+    webFetch: cfg.get<boolean>("agent.enableWebFetch", false),
+    codeExecution: cfg.get<boolean>("agent.enableCodeExecution", false),
+  };
+}
+
+/** Whether agent chat offers the model the memory tool (notes kept across chats in this workspace). Off unless turned on. */
+export function agentMemoryEnabled(): boolean {
+  return vscode.workspace.getConfiguration(SECTION).get<boolean>("agent.enableMemory", false);
+}
+
+/** Local skills for agent chat: whether they're discovered at all, and the user-level folder (empty = workspace only). */
+export function agentSkillSettings(): { enabled: boolean; userDirectory: string } {
+  const cfg = vscode.workspace.getConfiguration(SECTION);
+  return {
+    enabled: cfg.get<boolean>("agent.skills.enabled", true),
+    userDirectory: cfg.get<string>("agent.skills.userDirectory", "~/.claude/skills"),
+  };
 }
 
 /** Whether per-tier thresholds should be nudged from the decision log's real escalation history. */

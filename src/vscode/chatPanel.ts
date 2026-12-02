@@ -7,11 +7,15 @@ import { Family, RouteDecision } from "../core/types";
 import { assistantTurn, describeError, MessageParam, messageText } from "../providers/provider";
 import { dispatchCapMaxConsecutiveTurns, maxAutoEscalations } from "./config";
 import { gatherEditorContext } from "./contextAggregator";
+import { FORMAT_GUIDANCE, MARKDOWN_CSS, MARKDOWN_JS, markdownResourceRoots, markdownScriptTag } from "./markdownView";
 import { RouterService } from "./routerService";
 
 const SYSTEM_PROMPT =
-  "You are a coding assistant inside VS Code. The user's message may start with a <file> block holding the active file or selection; " +
-  "use it as context. Answer concisely and use Markdown code blocks for code.";
+  "You are Claude, an AI assistant made by Anthropic, working as a coding assistant inside VS Code through the Claude Router extension. " +
+  "The user's message may start with a <file> block holding the active file or selection; use it as context. " +
+  "Answer the question directly and concisely, leading with the answer. When a question about APIs, SDKs or tooling doesn't name a provider, " +
+  "assume it is about Claude and the Anthropic API. " +
+  FORMAT_GUIDANCE;
 
 type FromWebview = { type: "send"; text: string; includeContext: boolean } | { type: "stop" } | { type: "clear" } | { type: "escalate" };
 
@@ -30,12 +34,12 @@ interface Turn {
 export class ChatPanel implements vscode.Disposable {
   private static current: ChatPanel | undefined;
 
-  static show(service: RouterService) {
+  static show(service: RouterService, extensionUri: vscode.Uri) {
     if (ChatPanel.current) {
       ChatPanel.current.panel.reveal();
       return;
     }
-    ChatPanel.current = new ChatPanel(service);
+    ChatPanel.current = new ChatPanel(service, extensionUri);
   }
 
   private readonly panel: vscode.WebviewPanel;
@@ -49,12 +53,17 @@ export class ChatPanel implements vscode.Disposable {
   private dispatchCap: DispatchCapState = INITIAL_DISPATCH_CAP_STATE;
   private readonly disposables: vscode.Disposable[] = [];
 
-  private constructor(private readonly service: RouterService) {
+  private constructor(
+    private readonly service: RouterService,
+    extensionUri: vscode.Uri,
+  ) {
     this.panel = vscode.window.createWebviewPanel("claudeRouter.chat", "Claude Router", vscode.ViewColumn.Beside, {
       enableScripts: true,
       retainContextWhenHidden: true,
+      localResourceRoots: markdownResourceRoots(extensionUri),
     });
-    this.panel.webview.html = html(randomBytes(16).toString("base64"), this.panel.webview.cspSource);
+    const nonce = randomBytes(16).toString("base64");
+    this.panel.webview.html = html(nonce, this.panel.webview.cspSource, markdownScriptTag(this.panel.webview, extensionUri, nonce));
     this.panel.webview.onDidReceiveMessage((msg: FromWebview) => void this.handle(msg), undefined, this.disposables);
     this.panel.onDidDispose(() => this.dispose(), undefined, this.disposables);
   }
@@ -182,7 +191,7 @@ function displayName(family: Family): string {
   return family[0].toUpperCase() + family.slice(1);
 }
 
-function html(nonce: string, cspSource: string): string {
+function html(nonce: string, cspSource: string, markdownScript: string): string {
   return /* html */ `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -207,6 +216,7 @@ function html(nonce: string, cspSource: string): string {
   button.secondary { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
   button:disabled { opacity: 0.5; cursor: default; }
   .hint { font-size: 0.8em; opacity: 0.6; margin-top: 4px; }
+${MARKDOWN_CSS}
 </style>
 </head>
 <body>
@@ -222,7 +232,9 @@ function html(nonce: string, cspSource: string): string {
   </div>
   <div class="hint">Enter to send, Shift+Enter for a new line.</div>
 </form>
+${markdownScript}
 <script nonce="${nonce}">
+${MARKDOWN_JS}
   const vscode = acquireVsCodeApi();
   const log = document.getElementById("log");
   const input = document.getElementById("input");
@@ -286,13 +298,14 @@ function html(nonce: string, cspSource: string): string {
         badge.textContent = data.label;
         badge.title = data.modelId + (data.contextDescription ? " · context: " + data.contextDescription : "");
         current = turn("assistant", [badge]);
+        current.body.classList.add("md");
         break;
       }
       case "delta":
-        if (current) { current.body.textContent += data.text; log.scrollTop = log.scrollHeight; }
+        if (current) { appendMarkdown(current.body, data.text); requestAnimationFrame(() => (log.scrollTop = log.scrollHeight)); }
         break;
       case "escalating":
-        if (current) { current.body.textContent = ""; note(current.el, data.note); }
+        if (current) { renderMarkdown(current.body, ""); note(current.el, data.note); }
         current = null;
         break;
       case "end":

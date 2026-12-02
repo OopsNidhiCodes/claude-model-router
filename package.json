@@ -25,6 +25,21 @@
         "category": "Claude Router"
       },
       {
+        "command": "claudeRouter.openAgentChat",
+        "title": "Open Agent Chat (tools)",
+        "category": "Claude Router"
+      },
+      {
+        "command": "claudeRouter.openAgentMemory",
+        "title": "Open Agent Memory Folder",
+        "category": "Claude Router"
+      },
+      {
+        "command": "claudeRouter.clearAgentMemory",
+        "title": "Clear Agent Memory for This Workspace",
+        "category": "Claude Router"
+      },
+      {
         "command": "claudeRouter.editSelection",
         "title": "Edit Selection",
         "category": "Claude Router"
@@ -418,6 +433,43 @@
           "minimum": 0,
           "maximum": 10,
           "description": "If one chat gets this many replies in a row from the same model family without ever escalating, the floor is raised to the next tier for the following turn — the model never explicitly said ESCALATE, but it also never resolved the task. 0 disables this."
+        },
+        "claudeRouter.agent.maxIterations": {
+          "type": "number",
+          "default": 30,
+          "minimum": 1,
+          "maximum": 200,
+          "description": "Agent chat: the most API requests one turn may make (each round of tool calls is one) before the agent stops and hands back to you."
+        },
+        "claudeRouter.agent.skills.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Agent chat: discover local skills — folders holding a `SKILL.md` with a `name` and `description` in its frontmatter, the same format Claude Code uses — in the workspace's `.claude/skills/` and in `#claudeRouter.agent.skills.userDirectory#`. Only each skill's name and description go into the prompt; the agent reads the full `SKILL.md` when a task matches, or right away when you start a message with `/skill-name`. Skills never bypass approvals. Workspace skills come from the repository, so treat them like any other code you run from it."
+        },
+        "claudeRouter.agent.skills.userDirectory": {
+          "type": "string",
+          "default": "~/.claude/skills",
+          "markdownDescription": "Agent chat: your own skills folder, used in every workspace. Defaults to the folder Claude Code reads, so the same skills work in both. The agent may read (never write or edit) the skills found here. Leave empty to use workspace skills only. A workspace skill with the same name takes precedence."
+        },
+        "claudeRouter.agent.enableMemory": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Agent chat: give the model a memory tool (`memory_20250818`) whose notes persist across chats **in this workspace**. Notes are plain files in VS Code's per-workspace extension storage — not in your repository, and out of reach of the agent's workspace file tools. Every memory read and write shows as a card in the chat, but runs without an approval prompt. Because notes carry over to later chats, text the agent read from an untrusted file could end up steering future sessions: review them with **Claude Router: Open Agent Memory Folder** and wipe them with **Claude Router: Clear Agent Memory for This Workspace**."
+        },
+        "claudeRouter.agent.enableWebSearch": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Agent chat: let the model search the web (Anthropic's server-side `web_search` tool, Claude API only). Searches run on Anthropic's servers without an approval prompt, are billed per search, and the model chooses the queries — which can include text from your workspace. At most 5 searches per request."
+        },
+        "claudeRouter.agent.enableWebFetch": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Agent chat: let the model fetch web pages (Anthropic's server-side `web_fetch` tool, Claude API only). Fetches run on Anthropic's servers without an approval prompt. The model can only fetch URLs that already appear in the conversation, but those may come from files it read, so only enable this for workspaces you trust. At most 5 fetches per request."
+        },
+        "claudeRouter.agent.enableCodeExecution": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Agent chat: let the model run code in a remote Anthropic sandbox (server-side `code_execution` tool, Claude API only). The sandbox cannot see your workspace, but anything the model passes to it leaves your machine, and container time is billed. Runs without an approval prompt."
         }
       }
     }
@@ -438,7 +490,8 @@
   "dependencies": {
     "@anthropic-ai/bedrock-sdk": "^1.1.0",
     "@anthropic-ai/sdk": "^1.3.0",
-    "@anthropic-ai/vertex-sdk": "^1.1.0"
+    "@anthropic-ai/vertex-sdk": "^1.1.0",
+    "marked": "^18.4.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",
